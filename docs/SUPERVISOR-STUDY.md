@@ -370,6 +370,112 @@ vendor page before use)
 
 Build only after Mihai's go.
 
+## 8b. PR 824 and adoption plan (5 Dec 2026)
+
+Checked on GitHub, `OpenMontageInc/OpenMontage` (PR, issue and file reads on 5 Dec 2026), and in a trial worktree at `/Volumes/2TBPlanckSSD/tech_workspace/clienti/skylite-tek/ai-workspace/generativeAI/OpenMontage-wt-pr824` (branch `feat/adopt-pr824-approvals`). The local clone is shallow (2 commits reachable), so upstream history was read through GitHub, not git. **fact** = seen in a file or on GitHub. **unverified** = not run or not read. **inferred** = reasoning from facts.
+
+### 8b.1 What PR 824 did
+
+- Title "feat(checkpoint): opt-in autonomous policy with automated approval records". One commit `ba7604d` by Joachim Brindeau, from the fork `klarc-dev/openmontage`, against upstream `c806645`. 10 files, +235 / -8. **fact**
+- New `checkpoint_policy: "autonomous"`. A gated stage completes on an `automated_approval` record: reviewer (free text), timestamp, verdict `pass`, at least one evidence path. `human_approved` stays `False`. One predicate `_is_approved()` serves both the write gate and the predecessor check. Refused outside the autonomous policy, with a verdict other than `pass`, or without evidence. **fact**
+- `final_review.visual_spotcheck` gains `full_size_evidence[]` (the runtime pre-fills sampled frames as `inspected_full_size: false`) and `blocking_composition_defects[]`. `skills/meta/reviewer.md` gets full-size and composition checks for atelier work. `decision_log` gets category `approval_policy`. Seven new tests. **fact**
+
+### 8b.2 Why it was closed
+
+- Closed by its author, `joachimBrindeau`, on 19 Oct 2026 at 14:57 UTC, 1 h 39 min after opening. Not merged. The branch was deleted the same day. **fact** (GitHub `closed_at`; PR page read)
+- No closing comment and no maintainer review. The requested reviewer `calesthio` never reviewed. The only review is an automated Codex review with three unresolved threads: (P1) the `autonomous` setting has no runtime consumer, and the manifest schema and the checkpoint protocol do not know it; (P2) Backlot shows "GATE SKIPPED" for automated approvals; (P2) malformed timestamps such as `""` pass, because `format: date-time` is not checked. **fact**
+- The reason for closing is not stated. That the author closed it after the bot findings is an inference. **inferred**
+
+### 8b.3 Related upstream work (searched 5 Dec 2026)
+
+- Issue 414, predecessor gate (closed as completed, 29 Aug). The check is on main in `lib/checkpoint.py` (`_enforce_stage_prerequisites` requires `human_approved` on earlier gated stages). The PRs that carried it, 418 and 453, are closed unmerged. Which upstream commit brought the code in is **unverified** (shallow clone).
+- Issue 591 (`approval_policy` missing from the decision_log enum) is still open on GitHub. The enum and `tests/lib/test_decision_log_approval_policy.py` are on main. PR 760 ("allow approval_policy in decision_log categories") is merged per GitHub search. **fact**
+- PR 395, "Add explicit checkpoint approval profiles" (closed unmerged 9 Nov). The profile is fixed at `init_project()` and recorded in `project.json`; `write_checkpoint` refuses a profile that differs from it; unknown stage names fail closed; `post_approval_rerun` re-runs paid stages after approval. Maintainer `calesthio` approved it on 21 Jul; the fork's CI run waited for maintainer approval. The closing reason is not in the thread. This is the closest upstream design to our gates, because the project chooses the policy, not the caller. The design is read from the thread comments; its file list was too large to read in this round. **fact** / **unverified** for the diff
+- PR 769, "require approval before proposal completion" (merged 8 Nov per GitHub search). Diff not read. **unverified**
+- Issue 723 (open): `CostTracker` is never instantiated, so `budget.mode: cap` in `config.yaml` does nothing. Same pattern as the unwired 824 policy. **fact**
+- Open PRs that touch review (titles and descriptions only): 73 visual timing QA (explicitly human-in-the-loop, no automatic approvals); 241 web UI with an approve-stage endpoint; 492 Backlot project and stage review endpoints. PRs 978 (`cut_check`) and 981 (continuity checks) describe no change to checkpoint or approval code. **fact** for titles, **unverified** for diffs
+- No upstream issue or PR for approver identity, signed approvals, notifications or timeouts. Searches: "approval", "human-in-the-loop", "checkpoint", "sign-off", "audit trail". Some results were too large to read inline; their titles were read from the saved output. **fact**
+
+### 8b.4 PR 824 against our needs
+
+| Need (section 8a.3 or PRODUCTION-SUPERVISION.md section 3.2) | PR 824 | Verdict |
+|---|---|---|
+| R1 only a verified human approves | no human in the design; `reviewer` is any string | missing |
+| R2 the agent cannot write an approval | the agent writes the record itself (probe A2) | wrong |
+| R7 machines write flags, never approvals | `automated_approval` completes a gate: this is the case R7 forbids | wrong |
+| R8 append-only audit | record stored inside the checkpoint JSON; old versions go to `history/` | partial |
+| R9 refusal when missing, stale or unverified | refuses a missing record and a non-pass verdict; no timestamp check, no evidence check, no file hash | partial |
+| G1, G2, G3, G5 (Mihai signs each gate) | a gate can pass on a machine verdict | wrong |
+| G4 final QC (QC operator writes, Mihai signs) | machine checks feed the QC sheet | useful as evidence input only |
+| R4 to R6 pause, notify, timeout | none | missing |
+
+Probe on the trial tree, scratch projects only. Script: `/Volumes/2TBPlanckSSD/tmp/claude-code/claude-501/-Volumes-2TBPlanckSSD-tech-workspace-ansible-shared-roles-anansi-candidates-role-unreal/aae01ecc-4fa5-44a9-81f0-414ca957f97b/scratchpad/probe/probe_pr824.py`. **fact**
+
+- A1: `checkpoint_policy="autonomous"` with no record: refused (GATE VIOLATION).
+- A2: same call with a record written by the caller (`reviewer: "anyone"`): accepted, `human_approved=False`, `policy=autonomous`. The caller picked the policy and supplied the record, in one call.
+- A3: empty timestamp `""`: accepted.
+- A4: evidence path `/nonexistent/file.json`: accepted.
+- A5: evidence path not tied to the artifact content: accepted, no hash.
+- B: `human_approved=True` with no identity: accepted (already true on main).
+
+Keep from 824:
+1. The separation: a machine result never sits in the field that means "human approved". Name it `machine_checks` and keep it out of the gate predicate.
+2. One predicate used at write time and at predecessor time, so the two cannot disagree. The pattern is right; the predicate must read only approval records.
+3. A strict record schema (`additionalProperties: false`, required fields, evidence list).
+4. `full_size_evidence[]` with `inspected_full_size`, and un-inspected frames pre-filled as extraction only. This matches reviewer.md item 5: extraction is not acceptance. Use it for the G1 zoom record.
+5. `blocking_composition_defects[]` with a fixed enum and open/resolved status. Use it in the G1 and G4 records.
+6. The test file as a pattern (refusal without record, evidence required, refusal outside policy, refusal on failing verdict, schema accepts runtime evidence).
+
+Wrong for us:
+- A caller-chosen policy and a caller-supplied record (A1, A2).
+- Any gate can pass on a machine verdict.
+- No identity, no timestamp check, no evidence check, no hash binding (A3 to A5).
+- The P1 finding: the setting is not wired into the manifest or protocol, so it does nothing for config-driven runs. The P2 Backlot finding: an approved automated gate shows as skipped.
+
+Missing for us: everything in 8a.2 items 1 to 7 and requirements R1 to R9 (signed record, file hash binding, approve command outside agent reach, watcher, notification, timeouts, runbook).
+
+### 8b.5 Trial result
+
+- Worktree `/Volumes/2TBPlanckSSD/tech_workspace/clienti/skylite-tek/ai-workspace/generativeAI/OpenMontage-wt-pr824`, branch `feat/adopt-pr824-approvals` from `2e003e6`. The PR commit was cherry-picked and auto-merged in four files (`docs/ARCHITECTURE.md`, `lib/checkpoint.py`, `schemas/checkpoints/checkpoint.schema.json`, `tools/video/video_compose.py`). No conflicts. Commit `7278977`: original author and message kept, no co-author line. Local only, nothing pushed. **fact**
+- Upstream main is now `ba0f204`, one commit ahead of `2e003e6`. The trial stays on `2e003e6` as asked, not rebased. **fact**
+- Dependencies: the repo has no `pyproject.toml` and no lockfile; `requirements.txt` uses `>=` ranges. Built a Python 3.12 venv with uv and `uv pip install -r requirements-dev.txt`. The resolved list (53 packages) is in the scratchpad at `/Volumes/2TBPlanckSSD/tmp/claude-code/claude-501/-Volumes-2TBPlanckSSD-tech-workspace-ansible-shared-roles-anansi-candidates-role-unreal/aae01ecc-4fa5-44a9-81f0-414ca957f97b/scratchpad/pr824-freeze.txt`. No pins in the repo: a gap to fix before we rely on it. **fact**
+- Tests: the PR's own `tests/lib/test_checkpoint_autonomous.py`, 7 passed. `tests/lib`, `tests/contracts`, `tests/backlot`: 1663 passed, 10 skipped. Full `tests/`: 2913 passed, 20 skipped, 8 failed. All 8 are in `tests/tools/test_showcase_card_security.py`. This Mac's ffmpeg reports "Filter not found" (no `drawtext`), and the Windows fonts (`segoeui.ttf`, `segoeuib.ttf`) are missing. The PR does not touch that code. The full suite was not run on `2e003e6` for comparison, so "pre-existing" is **inferred**. npx and node were not used.
+
+### 8b.6 Adoption plan (proposal, not built)
+
+Team (rule 7, no Claude in the approval path): the coordinator is any model or script that runs the pipeline and writes checkpoints and flags only; the approver is Mihai, through a CLI in his terminal, signing with a key outside agent reach (R2); the watcher and notifier is a plain script on the Mac, with the cluster host as a parameter. Build only on Mihai's go.
+
+Take from PR 824, adapted: the separate `machine_checks` field; one predicate `gate_satisfied(stage, file_sha256)` at write time, at predecessor time and at build (R9); the strict record schema with timestamp parsed as RFC 3339; `full_size_evidence[]` and `blocking_composition_defects[]` in `final_review` for the G1 and G4 records; the test file as the base.
+
+Take from PR 395: the approval profile fixed at `init_project()` in `project.json`, and writes that name another profile refused. The caller cannot choose the gate policy.
+
+Change:
+- `checkpoint_policy="autonomous"` is not a gate bypass. Unattended runs stop at `awaiting_human`. No automatic approval at any time (R6). A pre-authorisation, if Mihai asks for one later, is a signed policy record (R7).
+- Approval record `approvals.jsonl`: append-only, one JSON line per event, hash-chained with `prev_sha256`. Fields: `approval_id`, `project`, `stage` (or shot id), `version`, `file_sha256`, `evidence_sha256[]`, `decision` (`APPROVED`, `RETAKE`, `REJECTED`), `approver` (named person), `channel`, `signature`, `timestamp`. `channel` is `cli` for a signed terminal approval. Kitsu, GitLab or WhatsApp are requests or notifications only, unless the action is one the agent credentials cannot perform (R3). `signature` is `ssh-keygen -Y sign`, checked with `ssh-keygen -Y verify` against Mihai's allowed signers.
+- Machine results in `flags.jsonl`: tool, version, verdict, evidence hashes, timestamp. The gate predicate never reads it.
+- Backlot `gate_skipped` and the "approved" label read the approval record, not `human_approved`.
+- `human_approved=True` in code: deprecate. Remove it from `scripts/backlot_simulate_run.py`, `scripts/backlot_screenshot_stage.py` and the tests, and mark simulated runs as their own mode.
+
+Tests to add: a machine flag cannot satisfy a gate; a caller cannot choose the approval policy; a record for a different `file_sha256` is void; a missing or unsigned record refuses; the timestamp must parse; evidence files must exist and match their hashes; the agent process has no path to the approve command or the signing key.
+
+Rollout order: (1) schema and `flags.jsonl` writer, no gate change; (2) predicate and refusal at write and at build, behind a project flag, default off for existing projects; (3) `approve` CLI with signature check, plus a runbook next to the result; (4) watcher and macOS notification; (5) reminders at 24 h and 48 h (R6).
+
+Anansi-mcp `confirm=true` (`docs/TOOLS.md`, lines ~18 and ~23) has the same weakness as A2: the agent sets the flag. The fix is the same: a write takes an approval token bound to the preview hash, created by the human-only approve step.
+
+### 8b.7 Offer back upstream (not done; Mihai decides)
+
+- `CONTRIBUTING.md` (read from `ba0f204`): no CLA, no DCO sign-off; contributions under AGPL-3.0; "keep pull requests focused and include tests when behavior changes". No process for reviving a closed PR. **fact**
+- Do not revive 824 or comment on it as it stands: its design is what we reject (A1, A2).
+- Candidate upstream PRs, small and independent: (a) the `full_size_evidence` and `blocking_composition_defects` schema plus the `reviewer.md` text, which do not touch approval; (b) the Backlot label fix (P2), only after the machine case is removed; (c) a housekeeping comment on issue 591 (enum already on main) and on issue 723.
+- A comment on PR 824 with probes A1 to A5 is a reasonable step. It is outward-facing: Mihai decides. No draft is posted here.
+- Licence: upstream contributions are AGPL-3.0. Check with Mihai whether a contribution goes in his name or the company's before any PR.
+
+### 8b.8 Commits and open items
+
+- Trial: branch `feat/adopt-pr824-approvals`, commit `7278977`, local only.
+- This section: branch `feat/supervisor-study`, local commit (hash in the commit log).
+- Open: rebase the trial onto `ba0f204`; read the diffs of PRs 395 and 769; `git fetch --unshallow` to trace merges; confirm the closing reason of PR 395.
+
 ## 9. Corrections to our own documents (found in this study)
 
 1. `/Volumes/2TBPlanckSSD/tech_workspace/shared_tech/ai_workspace/gardien-anssi-docs/process/PRODUCTION-SUPERVISION.md`, section 4.5 and the table in section 7 ("Wrong voice" row): the text says the mix script refuses any voice id other than the approved one. `mix_cc.py` does not check the id. The id check is in `voice_cc.py` at generation time only. Correct the text, or add the W6 check.
