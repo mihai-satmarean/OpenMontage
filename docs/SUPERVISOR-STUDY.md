@@ -203,6 +203,173 @@ These are estimates from the code we read, not measured. W8 is the largest risk,
 - **Upstream later, and only as a focused PR.** After the Congo proof, offer a generic core (shot store, approval record, assemble refusal, post-encode loudness) as a small PR with tests, under AGPL with no CLA (CONTRIBUTING.md). Before that, open an issue or comment on PRs 978 and 981 to ask the maintainers where supervision belongs. Upstream has no decision on shot-level supervision that we could find.
 - **Do not switch the Congo production to OpenMontage now.** Our 4 Dec note (EDITING.md section 3) already recommends a parallel cut. This study keeps that advice: parallel, not a switch.
 
+## 8a. Human in the loop (HITL)
+
+Added 5 Dec 2026 after Mihai's question whether OpenMontage has the HITL concept. Checked at
+`2e003e6` (main) and upstream `OpenMontageInc/OpenMontage` (GitHub search and PR 824 read on
+5 Dec 2026). **fact** = seen in a file or on GitHub. **unverified** = not run.
+
+### 8a.1 What exists
+
+- **Who can set `human_approved`.** `write_checkpoint()` in `lib/checkpoint.py` takes
+  `human_approved: bool = False` (line ~453). It raises `GATE VIOLATION` (lines ~501-513) when a
+  gated stage is written `completed` without it. Any caller of the function can pass `True`. The
+  code does not check who is calling or who approved. **fact**
+- **Proposal approval.** A completed proposal also needs `proposal_packet.approval.status` of
+  `approved` or `approved_with_changes` (lines ~146-156). That is a field inside the JSON artifact,
+  written by the agent. Schema: `schemas/artifacts/proposal_packet.schema.json` (line ~319). No
+  identity, no timestamp of a human action. **fact**
+- **Predecessor check.** `_enforce_stage_prerequisites()` (lines ~311-365) reads the same
+  `human_approved` flags of earlier stages. Same trust level. **fact**
+- **The pause.** The pause is the agent's turn ending. `skills/meta/checkpoint-protocol.md`
+  Step 5 and `AGENT_GUIDE.md` (lines ~597, ~625-626) tell the agent to write `awaiting_human`,
+  present a summary, end the turn, and re-write with `human_approved=True` after the user's reply.
+  No process waits, and no channel from a human resumes the pipeline. **fact**
+- **Backlot board.** Every route in `backlot/server.py` (lines ~179-297) is GET. There is no POST,
+  PUT, PATCH or DELETE, so nobody approves in the board. The board shows `human_approved` and
+  flags a gate skipped when a gated stage completed without `awaiting_human` (`backlot/state.py`
+  lines ~150-215; `backlot/ui/board.js` line ~127). **fact**
+- **Notifications.** No Slack, Telegram, WhatsApp, SMTP, webhook, Discord or email code found in
+  `lib`, `backlot`, `scripts` or `tools` (grep). The Backlot SSE stream serves the board only.
+  **fact**
+- **Timeouts.** No approval timeout or expiry found. `tools/cost_tracker.py` pauses on budget
+  only; its `approve_tool()` is an in-code call, not a human channel. **fact**
+- **Approval records.** No approvals file and no approver field. The `approval_policy` category in
+  `schemas/artifacts/decision_log.schema.json` is for a user's pre-authorization, written by the
+  agent. **fact**
+- **Machine-set approvals in the repo.** `scripts/backlot_simulate_run.py` and
+  `scripts/backlot_screenshot_stage.py` write `human_approved=True` for simulated and screenshot
+  runs, and several tests do the same. The flag is set by code paths, not by a person. **fact**
+- **Upstream.** PR 824 (`feat(checkpoint): opt-in autonomous policy with automated approval
+  records`, from the fork `klarc-dev/openmontage`) proposed an `autonomous` policy that completes a
+  gated stage with an `automated_approval` record (reviewer, verdict `pass`, evidence paths). It
+  is **closed and not merged** (`merged: false`, closed 19 Oct 2026). It is the opposite of what we
+  need: a machine approval. Issue 414 (predecessor gate, closed as completed) is the
+  `_enforce_stage_prerequisites` work. Issue 729 (closed) shows the proposal contract conflict:
+  the schema requires `render_runtime` before the user approves. PR 252 (closed) gated
+  `math_animate` `scene_code` execution after issue 219. **fact** (states from GitHub; merge status
+  of the other PRs not checked)
+
+### 8a.2 What is missing
+
+1. Approver identity: no record of which human approved, through which channel, when.
+2. A channel a human uses to act, outside the agent session.
+3. A pause that survives the agent session: no waiting process, no external trigger to resume.
+4. Notification to the human when a gate opens, with the review sheets attached or linked.
+5. Timeouts and reminders, and a rule that a gate never closes by itself.
+6. An audit trail bound to file hashes: approve, reject, retake, and resume, each with time.
+7. A refusal in code when an approval is missing, stale (file hash changed) or unverified. Today
+   the code refuses only a missing flag, and the flag is trivially set.
+
+### 8a.3 Requirements for our HITL
+
+R1. **Only a verified human approves.** An approval is a record with: approver (a named person and
+the account or key that signed it), time, decision (`APPROVED`, `RETAKE`, `REJECTED`), scope
+(stage or shot id, version, `file_sha256`), the evidence (sheet hashes), and a signature or a
+hash-chained line. Records are append-only.
+
+R2. **The agent cannot write an approval.** The approve command runs in Mihai's terminal and is
+not in any agent's tool list. The signing key is not readable by the agent process. An agent
+with shell access on the same machine can run any command, so the key must sit outside the
+agent's reach (Mihai's keychain or an ssh key used only by Mihai).
+
+R3. **A comment is not an approval, unless the agent cannot post it.** The `user-gitlab` MCP in
+our Claude sessions carries Mihai's own token, so an agent there can post a comment that reads as
+Mihai's. A GitLab comment, a Kitsu click, or a WhatsApp message counts only when it comes from an
+action the agent's credentials cannot perform (a browser action by Mihai, a second account, or a
+signed record). This rules out a plain comment as the approval record.
+
+R4. **Pause and resume outside the turn.** On `awaiting_human` the pipeline writes the checkpoint
+and exits. A watcher (poll or webhook) looks for a valid approval record for the current
+`file_sha256` and re-invokes the coordinator. The agent never resumes itself.
+
+R5. **Notification.** When a gate opens, Mihai gets one message with the review sheets (contact
+sheets, shot list, hashes) as paths or links, through the channel he reads. Messages go only to
+Mihai's own account.
+
+R6. **Timeouts.** A reminder at 24 hours and a second channel at 48 hours. No automatic approval
+at any time. An approval whose hash no longer matches the file is void.
+
+R7. **Pre-authorization only as a human-signed policy.** Mihai may pre-approve a rule (for
+example, "flags clean and sheets reviewed: send to the cut"). It is stored as a signed policy
+record. The code applies it only where that record exists. Machines may write flags, never
+approvals (the wrong way is PR 824).
+
+R8. **Audit trail.** Every request, notification, approval, rejection, retake and resume is an
+append-only line with time and hash, committed in the film folder.
+
+R9. **Refusal in code.** `supervise assemble` and the build step refuse unless every shot or stage
+has a valid approval for the current hash. This is the same refusal as in section 5.3.
+
+### 8a.4 The same problem in anansi-mcp: `confirm=true`
+
+The anansi MCP server has a write gate of the same shape. `docs/TOOLS.md` (lines ~18 and ~23)
+says writes run with `confirm=false` as a preview, and "Pass `confirm=true` only after a person
+said yes to that preview." The server cannot check the person. The `confirm` argument is a plain
+flag the agent sets. The `human_approved=True` flag in checkpoint.py is the same weakness. Source:
+`/Volumes/2TBPlanckSSD/tech_workspace/clienti/skylite-tek/ai-workspace/mcp/anansi-mcp-server/docs/TOOLS.md`.
+
+Shared solution: the write takes an approval token that is bound to the exact preview (a hash of
+the host, character, build and the check-mode result), and the token is created by a human action
+the agent cannot perform (R2, R3). The same watcher and the same approval record serve both. For
+AWX writes, the approval record is checked before the job is launched, and the record is written
+to the AWX job extra vars and the audit.
+
+### 8a.5 Options, in Mihai's order: (a) own or local, (b) open source, (c) commercial
+
+(a) Own and local
+- Signed approval records. A `supervise approve` CLI, run in Mihai's terminal, appends a line
+  to `approvals.jsonl` and signs it with `ssh-keygen -Y sign` using a key that stays on the Mac.
+  Verify with `ssh-keygen -Y verify`. Cost: none. Needs: macOS `ssh-keygen`, `uv`, Python 3.11+.
+  Cannot: notify by itself. Switch away: plain JSONL plus signature files.
+- Watcher and notifier: a script under launchd on the Mac (or an Ansible-managed job on the
+  cluster) that reads the approval file and sends a macOS notification
+  (`osascript -e 'display notification ...'`). Cost: none. Needs: the Mac awake. Cannot: reach
+  Mihai away from the Mac. Switch away: a plain script.
+- Review surface: the Backlot board shows the gate and links to the sheets; it stays read-only.
+  Approval is never a board route, because any agent with shell or curl can call a POST route.
+
+(b) Open source, self-hosted
+- Kitsu (CGWire, self-hosted): the "Waiting For Approval" status with Mihai's own user account as
+  the approver. Cost: a server and a database. Needs: a pinned version deployed with Ansible.
+  Cannot: enforce file hashes by itself (we add the hash check). Switch away: the approval export
+  through its API is **unverified**.
+- GitLab merge request approvals: a separate account approves a merge request that holds the
+  approval file, and the pipeline waits on the approval. Cost: depends on the GitLab tier (**not
+  verified** in this study). Needs: a second account. Cannot: approve non-code artifacts without
+  a commit. Switch away: the approval file is plain text in git.
+- LangGraph `interrupt` (MIT): the graph pauses at an interrupt node, state is saved by a
+  checkpointer, and a process resumes it later. Cost: none. Needs: Python and a checkpointer
+  (SQLite or Postgres). Cannot: know who resumed it unless we add identity (R1). API names
+  **unverified** against the current docs; read them before use. Switch away: the graph is plain
+  Python.
+- Temporal signals (MIT, server self-hosted): the workflow waits for a named signal such as
+  `approve`, and durable timers give the timeouts. Cost: a Temporal server and database. Needs:
+  a worker host. Cannot: be simpler than a studio needs. Switch away: activities are plain Python.
+
+(c) Commercial, several vendors (prices and terms were not re-read in this section; read the
+vendor page before use)
+- Frame.io (Adobe): review and approval links per version, with reviewer identity. Prices from
+  the earlier round of this study (Pro 15 USD, Team 25 USD per member per month; unverified).
+  Data: client material leaves the Mac; read the privacy terms first.
+- Autodesk Flow Production Tracking (ShotGrid): approval statuses in a tracker. No public price
+  (per the earlier round).
+- Frontier model providers are not approvers. They may draft flags and summaries only. Anthropic
+  is one option among these, not the default.
+
+### 8a.6 Team proposal (who reads, who writes, which model, where it runs)
+
+- Coordinator: any agent or script that runs the pipeline (any model). Writes checkpoints,
+  `awaiting_human`, and flags. It cannot write an approval.
+- Approver: Mihai, through the CLI (or Kitsu, if chosen). He is the only writer of approval
+  records.
+- Watcher and notifier: a script, no model. Runs on the Mac, or on the cluster host if Kitsu or
+  Temporal is chosen. The host is a parameter, not hardcoded.
+- Nothing in the approval path needs Claude. A runbook is needed next to the result, so a person or
+  another model can repeat the steps.
+
+Build only after Mihai's go.
+
 ## 9. Corrections to our own documents (found in this study)
 
 1. `/Volumes/2TBPlanckSSD/tech_workspace/shared_tech/ai_workspace/gardien-anssi-docs/process/PRODUCTION-SUPERVISION.md`, section 4.5 and the table in section 7 ("Wrong voice" row): the text says the mix script refuses any voice id other than the approved one. `mix_cc.py` does not check the id. The id check is in `voice_cc.py` at generation time only. Correct the text, or add the W6 check.
